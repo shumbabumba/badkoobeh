@@ -72,10 +72,14 @@ Promise.all([fetchJSON('files/locations.json'), fetchJSON('files/text.json')]).t
         if (strongestWindComponent > 0) {
             // If north-south wind is stronger than east-west wind
             if (Math.abs(wind.north) / map.getSize().y >= Math.abs(wind.east) / map.getSize().x) {
-                // Center the origin horizontally and shift it vertically based on the wind direction
                 originGoal = L.point(
                     map.getSize().x / 2.5,
                     map.getSize().y * (0.5 + 0.35 * Math.sign(wind.north))
+                );
+            } else {
+                originGoal = L.point(
+                    map.getSize().x * (0.5 - 0.1 * Math.sign(wind.east)),
+                    map.getSize().y / 2
                 );
             }
         }

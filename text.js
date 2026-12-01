@@ -27,8 +27,6 @@ function TextManager(map, text, originLatLng, options) {
         baseLifespan: 125,
         // Set the maximum random percentage by which wind speed can vary per fragment
         speedJitter: 0.18,
-        // Set how many seconds velocity smoothing should take; zero disables smoothing
-        windSmoothingSeconds: 0
     }, options);
     // Convert the configured lifespan from seconds to milliseconds
     this.lifespanMilliseconds = this.opts.baseLifespan * 1000;
@@ -75,7 +73,6 @@ TextManager.prototype._spawnFragment = function () {
     }
     // Allow a future capacity warning after the active count drops below the limit
     this._capacityWarning = false;
-    
     // Select the next shuffled text item via post-increment and wrap back to the start after the last item
     const data = this.text[this._nextIndex++ % this.text.length];
     // Convert the item's text value to a string, or use empty string if it is missing
@@ -88,9 +85,8 @@ TextManager.prototype._spawnFragment = function () {
     element.textContent = content;
     // Position the element relative to its map container
     element.style.position = 'absolute';
-    // Set its initial left offset to zero 
+    // Set its initial left and top offset to zero 
     element.style.left = '0px';
-    // Set its initial top offset to zero 
     element.style.top = '0px';
     // Prevent the fragment from intercepting mouse or touch input
     element.style.pointerEvents = 'none';
@@ -98,7 +94,6 @@ TextManager.prototype._spawnFragment = function () {
     element.style.whiteSpace = 'nowrap';
     // Add the fragment element to the map's visible container
     this.map.getContainer().appendChild(element);
-
     // Convert the origin latitude and longitude to number
     const latitude = Number(this.origin.latitude);
     const longitude = Number(this.origin.longitude);
@@ -117,165 +112,130 @@ TextManager.prototype._spawnFragment = function () {
         vx: 0,
         vy: 0,
         jitter: speedJitter,
+        // Record creation time
         createdAt: performance.now(),
         lifespan: this.lifespanMilliseconds
     };
     // Place the new element at its origin using a CSS pixel translation
     element.style.transform = 'translate(' + fragment.x + 'px, ' + fragment.y + 'px)';
-    // Add the new fragment state to the list processed by each animation update
+    // Add the new fragment object to the list processed by each animation update
     this.fragments.push(fragment);
 };
 
-// Define the method that removes one fragment from both the page and active list.
+// Define the method that removes one fragment from both page (HTML) and active list (Javascript)
 TextManager.prototype._removeFragment = function (index) {
-    // Get the fragment state at the requested array index.
+    // Get the fragment object at the requested array index
     const fragment = this.fragments[index];
-    // Do nothing if that index does not contain a fragment.
+    // Do nothing if that index does not contain a fragment
     if (!fragment) return;
-    // Check that the fragment still has a DOM node attached to a parent.
+    // If the fragment still has a DOM node attached to a parent
     if (fragment.element && fragment.element.parentNode) {
-        // Remove the fragment's DOM node from the page.
+        // Ask the parent to remove the fragment's DOM node from the page 
         fragment.element.parentNode.removeChild(fragment.element);
     }
-    // Remove the fragment state from the active list.
+    // Remove the fragment object from active list 
     this.fragments.splice(index, 1);
 };
 
-// Define one movement update for a fragment using the wind at its current position.
+// Define one movement update for a fragment using the wind at its current position
 TextManager.prototype._moveFragment = function (fragment, deltaTime, timestamp) {
-    // Convert the fragment's current container-pixel position back to latitude and longitude.
+    // Convert the fragment's current container-pixel position back to geographical coordinates
     const location = this.map.containerPointToLatLng([fragment.x, fragment.y]);
-    // Ask the shared weather manager for the wind at those coordinates and this time.
-    const wind = this.weather
-        // Use the location-specific wind vector when a weather manager is available.
-        ? this.weather.getWindAt(location.lat, location.lng, timestamp)
-        // Treat the wind as unavailable if no weather manager was supplied.
-        : null;
-
-    // Check whether the weather field could not provide a wind estimate here and now.
+    // Ask the shared weather manager for the wind at current location and timestamp
+    const wind = this.weather ? this.weather.getWindAt(location.lat, location.lng, timestamp) : null;
+    // If the weather field could not provide a wind estimate at current location and timestamp
     if (!wind) {
-        // Limit unavailable-wind diagnostics to at most one message every ten seconds.
+        // Limit unavailable-wind diagnostics to at most one message every 10 seconds
         if (timestamp - this._lastWindLogAt >= 10000) {
-            // Save this log time so other fragments do not immediately print another message.
+            // Save current log time so other fragments do not immediately print another message
             this._lastWindLogAt = timestamp;
-            // Report the coordinates and time for which no wind estimate was available.
+            // Report the coordinates and time for which no wind estimate was available
             console.warn('BADKOOBEH wind unavailable at current fragment position', {
-                // Include the latitude rounded to five decimal places for readability.
                 latitude: Number(location.lat.toFixed(5)),
-                // Include the longitude rounded to five decimal places for readability.
                 longitude: Number(location.lng.toFixed(5)),
-                // Include the timestamp as a standard ISO date-time string.
                 timestamp: new Date(timestamp).toISOString()
             });
         }
-        // Stop horizontal movement when no valid local wind vector exists.
+        // Stop horizontal and vertical movement when no valid local wind vector exists
         fragment.vx = 0;
-        // Stop vertical movement when no valid local wind vector exists.
         fragment.vy = 0;
-        // Skip the rest of this movement update because there is no wind to apply.
+        // Skip the rest of this movement update because there is no wind to apply
         return;
     }
-
-    // Convert eastward wind speed into a horizontal pixel velocity and apply this fragment's multiplier.
+    // Convert eastward and northward wind speed into horizontal and vertical pixel velocity 
     const targetVx = wind.east * WIND_SPEED_TO_PIXEL_SPEED * fragment.jitter;
-    // Convert northward wind speed into an upward screen velocity and apply this fragment's multiplier.
     const targetVy = -wind.north * WIND_SPEED_TO_PIXEL_SPEED * fragment.jitter;
-    // Choose an easing fraction that follows wind immediately or smooths toward it over time.
-    const alpha = this.opts.windSmoothingSeconds > 0
-        // Limit the smoothing fraction to one so it never overshoots the target velocity.
-        ? Math.min(1, deltaTime / this.opts.windSmoothingSeconds)
-        // Use the full target velocity when smoothing is disabled.
-        : 1;
-    // Move horizontal velocity partway from its current value toward the local wind velocity.
-    fragment.vx += (targetVx - fragment.vx) * alpha;
-    // Move vertical velocity partway from its current value toward the local wind velocity.
-    fragment.vy += (targetVy - fragment.vy) * alpha;
-    // Advance horizontal position by horizontal velocity multiplied by elapsed seconds.
+    // Move horizontal and vertical velocity partway from its current value toward the local wind velocity
+    fragment.vx += targetVx - fragment.vx;
+    fragment.vy += targetVy - fragment.vy;
+    // Advance horizontal and vertical position by their velocity multiplied by elapsed seconds
     fragment.x += fragment.vx * deltaTime;
-    // Advance vertical position by vertical velocity multiplied by elapsed seconds.
     fragment.y += fragment.vy * deltaTime;
-
-    // Print wind diagnostics no more often than once every ten seconds.
+    // Print wind diagnostics no more often than once every 10 seconds
     if (timestamp - this._lastWindLogAt >= 10000) {
-        // Save the timestamp to enforce the diagnostic logging interval.
+        // Save the current timestamp as last wind log
         this._lastWindLogAt = timestamp;
-        // Calculate the total wind speed from its east and north components.
+        // Reconstruct the total wind speed from its east and north components
         const speed = Math.hypot(wind.east, wind.north);
-        // Calculate compass direction toward which wind blows, unless its speed is zero.
-        const directionToward = speed === 0
-            // Use null because a zero-speed vector has no defined direction.
-            ? null
-            // Convert the vector's angle to a compass bearing from zero to 359.9 degrees.
-            : (Math.atan2(wind.east, wind.north) * 180 / Math.PI + 360) % 360;
-        // Print the local wind, location, and resulting on-screen velocity for debugging.
+        // Reconstruct wind direction, unless speed is zero
+        const direction = speed === 0 ? null
+            // Convert the vector's angle to a compass bearing from zero to 359.9 degrees
+            : (Math.atan2(-wind.east, -wind.north) * 180 / Math.PI + 360) % 360;
+        // Print the local wind, location, and resulting on-screen velocity for debugging
         console.info('BADKOOBEH current local wind', {
-            // Include the fragment's current latitude rounded to five decimal places.
-            latitude: Number(location.lat.toFixed(5)),
-            // Include the fragment's current longitude rounded to five decimal places.
-            longitude: Number(location.lng.toFixed(5)),
-            // Include the total wind speed rounded to two decimal places in metres per second.
-            speedMetersPerSecond: Number(speed.toFixed(2)),
-            // Include the direction rounded to one decimal place, or null when speed is zero.
-            directionTowardDegrees: directionToward === null ? null : Number(directionToward.toFixed(1)),
-            // Include the eastward component rounded to two decimal places.
+            latitude: Number(location.lat.toFixed(2)),
+            longitude: Number(location.lng.toFixed(2)),
+            speed: Number(speed.toFixed(2)),
+            direction: direction === null ? null : Number(direction.toFixed(1)),
             eastMetersPerSecond: Number(wind.east.toFixed(2)),
-            // Include the northward component rounded to two decimal places.
             northMetersPerSecond: Number(wind.north.toFixed(2)),
-            // Group the fragment's resulting screen-space velocity components together.
-            screenVelocityPixelsPerSecond: {
-                // Include the horizontal velocity rounded to two decimal places.
+            velocity: {
                 x: Number(fragment.vx.toFixed(2)),
-                // Include the vertical velocity rounded to two decimal places.
                 y: Number(fragment.vy.toFixed(2))
             }
         });
     }
 };
 
-// Define the method that advances spawning, movement, age, opacity, and scale for a frame.
+// Define the method that advances spawning, movement, age, opacity, and scale for a frame
 TextManager.prototype._update = function (now) {
-    // Convert the high-resolution frame-time difference from milliseconds to seconds.
+    // Calculate seconds elapsed since the previous animation update
     const deltaTime = Math.max(0, (now - this._lastTime) / 1000);
-    // Save this frame time so the next update can calculate its elapsed duration.
+    // Save current frame time for calculating next update's elapsed seconds
     this._lastTime = now;
-    // Read wall-clock time once for origin checks and fragment wind lookups in this frame.
+    // Save the current wall-clock time for wind lookups and logging 
     const simulationTime = Date.now();
-
-    // Iterate backward so expired fragments can be removed without skipping the next item.
+    // Go through active fragments in reverse order
     for (let i = this.fragments.length - 1; i >= 0; i--) {
-        // Get the fragment whose state will be updated during this pass.
         const fragment = this.fragments[i];
-        // Calculate this fragment's age in milliseconds from its creation time.
+        // Calculate current fragment's age in milliseconds from its creation time
         const age = now - fragment.createdAt;
-        // Check whether this fragment has lived longer than its configured lifespan.
+        // Remove an expired fragment from the screen and active list
         if (age >= fragment.lifespan) {
-            // Remove an expired fragment from the screen and active list.
             this._removeFragment(i);
-            // Skip movement and visual updates for the fragment that was just removed.
+            // Skip movement and visual updates for expired fragment
             continue;
         }
-
-        // Update the fragment's position using wind at its current geographic coordinates.
+        // Update the fragment's position using wind at its current position
         this._moveFragment(fragment, deltaTime, simulationTime);
-        // Convert the fragment's age into a fraction from zero to one over its full life.
+        // Convert the fragment's age into a fraction of its full lifespan
         const lifeRatio = age / fragment.lifespan;
-        // Fade the fragment linearly from full opacity to transparent as it ages.
+        // Fade the fragment linearly from full opacity to transparent as it ages
         const opacity = Math.max(0, 1 - lifeRatio);
-        // Shrink the fragment by up to twelve percent over its lifespan.
+        // Shrink the fragment by up to 12 percent over its lifespan
         const scale = 1 - 0.12 * Math.min(1, lifeRatio);
-        // Apply its current pixel position and age-based scale through a CSS transform.
+        // Apply its current pixel position and age-based scale through a CSS transform
         fragment.element.style.transform = 'translate(' + fragment.x + 'px, ' + fragment.y + 'px) scale(' + scale + ')';
-        // Apply the calculated age-based opacity to the fragment element.
+        // Apply the calculated age-based opacity 
         fragment.element.style.opacity = opacity;
     }
-
-    // Accumulate elapsed milliseconds so spawning remains tied to the configured interval.
+    // Accumulate elapsed milliseconds so spawning remains tied to the configured interval
     this._accumulator += deltaTime * 1000;
-    // Spawn once for each full interval that has elapsed, including multiple intervals after a delayed frame.
+    // Spawn once for each full interval that has elapsed, including multiple intervals after a delayed frame
     while (this._accumulator >= this.opts.spawnInterval) {
-        // Subtract one interval because this loop is handling one scheduled spawn.
+        // Subtract one interval because this loop is handling one scheduled spawn
         this._accumulator -= this.opts.spawnInterval;
-        // Create one fragment at the fixed session origin after expired fragments have been removed.
+        // Create one fragment at the fixed session origin after expired fragments have been removed
         this._spawnFragment();
     }
 };
