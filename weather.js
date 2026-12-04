@@ -329,6 +329,16 @@ const WeatherManager = (function () {
         return { east: east / totalWeight, north: north / totalWeight };
     };
 
+    // Report whether any cached sample can provide wind at the requested time
+    WeatherManager.prototype.hasTimeCoverage = function (timestamp) {
+        if (!Number.isFinite(timestamp)) return false;
+        // Check every cached sample to see if any can provide a wind vector at the requested time
+        return this.samples.some(function (sample) {
+            // Return true or false based on whether this sample has a vector for the requested timestamp
+            return Boolean(getTimedVector(sample, timestamp));
+        });
+    };
+
     // Fetch the weather grid and wait for its result
     WeatherManager.prototype.start = async function () {
         // Return the existing promise if the initial weather-grid request is already in progress

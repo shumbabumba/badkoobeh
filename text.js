@@ -51,6 +51,12 @@ function TextManager(map, text, originLatLng, options) {
     this._capacityWarning = false;
     // Store the visibility event handler so it can later be removed
     this._handleVisibilityChange = null;
+    // Record when the simulation entered a paused state
+    this._pausedAt = null;
+    // Keep the animation paused while waiting for usable current weather data
+    this._resumePending = false;
+    // Keep a reference to the promise returned by weather.update() while it is in progress
+    this._resumePromise = null;
     // Mark the animation loop as not running until start() is called
     this._running = false;
 }
@@ -231,51 +237,113 @@ TextManager.prototype._update = function (now) {
     }
     // Accumulate elapsed milliseconds so spawning remains tied to the configured interval
     this._accumulator += deltaTime * 1000;
-    // Spawn once for each full interval that has elapsed, including multiple intervals after a delayed frame
-    while (this._accumulator >= this.opts.spawnInterval) {
-        // Subtract one interval because this loop is handling one scheduled spawn
-        this._accumulator -= this.opts.spawnInterval;
-        // Create one fragment at the fixed session origin after expired fragments have been removed
+    // Spawn at most once in this update and discard missed intervals after a delayed frame
+    if (this._accumulator >= this.opts.spawnInterval) {
+        this._accumulator %= this.opts.spawnInterval;
         this._spawnFragment();
     }
 };
 
-// Define the method that starts the animation loop and visibility handling.
+// Keep active fragments frozen during a hidden period
+TextManager.prototype._finishResume = function () {
+    // Record the current high-resolution time as the moment of resuming
+    const resumedAt = performance.now();
+    // If the simulation has been paused
+    if (this._pausedAt !== null) {
+        const pausedDuration = Math.max(0, resumedAt - this._pausedAt);
+        // Increment each fragment's creation time by the pause duration so that its age stays the same
+        for (let i = 0; i < this.fragments.length; i++) {
+            this.fragments[i].createdAt += pausedDuration;
+        }
+    }
+    // Clear the paused timestamp and resume-pending flag 
+    this._pausedAt = null;
+    this._resumePending = false;
+    // Measure last animation frame time from the moment of resuming
+    this._lastTime = resumedAt;
+    // Ignore any leftover milliseconds accumulated toward the next spawn 
+    this._accumulator = 0;
+};
+
+// Refresh weather only when the cached grid no longer covers the current time
+TextManager.prototype._resumeWhenWeatherReady = function () {
+    // If the shared weather manager is missing
+    if (!this.weather) {
+        // Mark the simulation as waiting for a weather refresh to complete
+        this._resumePending = true;
+        console.error('Simulation remains paused because the weather manager is unavailable.');
+        // Show the existing error prompt for failed resume request if it was provided and the page is still visible
+        if (!document.hidden && typeof this.opts.onWeatherError === 'function') {
+            this.opts.onWeatherError();
+        }
+        return;
+    }
+    // Resume immediately when the cached grid can answer for the current time
+    if (this.weather.hasTimeCoverage(Date.now())) {
+        this._finishResume();
+        return;
+    }
+    // Otherwise, mark the simulation as waiting for a weather refresh to complete
+    this._resumePending = true;
+    // If a weather refresh is already in progress, do not start another one
+    if (this._resumePromise) return;
+    // Ask the weather manager to update its cached grid and wait for the result
+    this._resumePromise = this.weather.update().then((result) => {
+        // Clear the reference to the promise so a future update can be requested if needed
+        this._resumePromise = null;
+        // If the weather update did not succeed and the cached grid does not cover the current time
+        if (!result.success || !this.weather.hasTimeCoverage(Date.now())) {
+            console.error('Simulation remains paused because current wind data is unavailable.', result.error);
+            // Show the existing error prompt for failed resume request if it was provided and the page is still visible
+            if (!document.hidden && typeof this.opts.onWeatherError === 'function') {
+                this.opts.onWeatherError();
+            }
+            return;
+        }
+        // Resume the simulation when the weather grid is now available for the current time
+        if (this._running && !document.hidden) this._finishResume();
+    });
+};
+
+// Define the method that starts the animation loop and visibility handling
 TextManager.prototype.start = function () {
-    // Avoid starting a second animation loop if this manager is already running.
+    // Avoid starting a second animation loop if this manager is already running
     if (this._running) return;
-    // Mark the manager as running so the animation callback will continue scheduling frames.
+    // Otherwise, mark the manager as running so the animation callback will continue scheduling frames
     this._running = true;
-    // Reset the frame-time baseline to the current high-resolution time.
+    // Reset the last animation frame time to the current high-resolution timestamp
     this._lastTime = performance.now();
-    // Create a handler that resets timing when the browser tab becomes hidden or visible.
+    // If start() is called while the page is hidden, record the paused timestamp
+    if (document.hidden) this._pausedAt = this._lastTime;
+    // Handles visibility after the page is hidden or shown, pausing or resuming the animation as appropriate
     this._handleVisibilityChange = () => {
-        // Reset the previous-frame timestamp so a hidden period is not counted as active time.
-        this._lastTime = performance.now();
-        // Discard partial spawn progress accumulated before the visibility change.
-        this._accumulator = 0;
-        // Log a resume message only when the page is visible and the manager is running.
-        if (this._running && !document.hidden) {
-            // Report how many fragments remained active when the animation resumed.
-            console.info('BADKOOBEH simulation resumed', { activeFragments: this.fragments.length });
+        // When the page becomes hidden, pause the animation and record the paused timestamp
+        if (document.hidden) {
+            if (this._pausedAt === null) this._pausedAt = performance.now();
+            // Reset the last animation frame time and spawn accumulator so the next visible frame starts fresh
+            this._lastTime = performance.now();
+            this._accumulator = 0;
+        } 
+        // When the page becomes visible and animation is running, resume the animation 
+            else if (this._running) {
+            this._resumeWhenWeatherReady();
         }
     };
-    // Listen for browser visibility changes so animation timing can be reset appropriately.
+    // Listen for browser visibility changes so animation timing can be reset appropriately
     document.addEventListener('visibilitychange', this._handleVisibilityChange);
+    if (this._resumePending && !document.hidden) this._resumeWhenWeatherReady();
     // Create one animation-frame callback that keeps the simulation updating.
     const frame = (now) => {
         // Stop scheduling frames after stop() changes the running flag.
         if (!this._running) return;
-        // Check whether the browser page is currently hidden.
-        if (document.hidden) {
-            // Keep the time baseline current while hidden to avoid a large elapsed-time jump.
-            this._lastTime = now;
-            // Clear partial spawn time while hidden so it does not accumulate in the background.
-            this._accumulator = 0;
-        // Run a normal update while the page is visible.
-        } else {
+        // Run normal frames only while visible and not waiting for a weather refresh.
+        if (!document.hidden && !this._resumePending) {
             // Advance fragment creation, motion, lifetime, and appearance for this frame.
             this._update(now);
+        } else {
+            // Keep animation clocks paused while hidden or waiting for current weather.
+            this._lastTime = now;
+            this._accumulator = 0;
         }
         // Ask the browser to call this animation callback again for the next frame.
         requestAnimationFrame(frame);

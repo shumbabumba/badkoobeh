@@ -45,9 +45,10 @@ Promise.all([fetchJSON('files/locations.json'), fetchJSON('files/text.json')]).t
             latitude: origin.latitude, 
             longitude: origin.longitude 
         },
-        // Pass weather manager to text manager so it can query wind data
+        // Pass shared weather data and the existing error prompt for failed resume request to the text manager
         { 
-            weather: weatherManager 
+            weather: weatherManager,
+            onWeatherError: showWeatherError
         }
     );
     // Start the weather manager
