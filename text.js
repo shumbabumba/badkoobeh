@@ -101,7 +101,7 @@ TextManager.prototype._spawnFragment = function () {
     // Convert the origin latitude and longitude to number
     const latitude = Number(this.origin.latitude);
     const longitude = Number(this.origin.longitude);
-    // Convert the fixed geographic origin into a pixel position inside the map container
+    // Convert the fixed geographical origin into a pixel position inside the map container
     const point = this.map.latLngToContainerPoint([latitude, longitude]);
     // Choose a stable per-fragment speed multiplier within the configured jitter range
     const speedJitter = 1 + (Math.random() * 2 - 1) * this.opts.speedJitter;
@@ -112,6 +112,9 @@ TextManager.prototype._spawnFragment = function () {
         // Store the fragment's initial horizontal and vertical position in container pixels
         x: point.x,
         y: point.y,
+        // Store the same position geographically
+        latitude: latitude,
+        longitude: longitude,
         // Start with no horizontal and vertical velocity until the first wind lookup
         vx: 0,
         vy: 0,
@@ -163,6 +166,9 @@ TextManager.prototype._moveFragment = function (fragment, deltaTime, timestamp) 
         // Stop horizontal and vertical movement when no valid local wind vector exists
         fragment.vx = 0;
         fragment.vy = 0;
+        // Retain the current geographical position even when local wind is unavailable
+        fragment.latitude = location.lat;
+        fragment.longitude = location.lng;
         // Skip the rest of this movement update because there is no wind to apply
         return;
     }
@@ -175,6 +181,10 @@ TextManager.prototype._moveFragment = function (fragment, deltaTime, timestamp) 
     // Advance horizontal and vertical position by their velocity multiplied by elapsed seconds
     fragment.x += fragment.vx * deltaTime;
     fragment.y += fragment.vy * deltaTime;
+    // Update geographical position from the new pixel position so it can be restored after a map resize
+    const updatedLocation = this.map.containerPointToLatLng([fragment.x, fragment.y]);
+    fragment.latitude = updatedLocation.lat;
+    fragment.longitude = updatedLocation.lng;
     // Print wind diagnostics no more often than once every 10 seconds
     if (timestamp - this._lastWindLogAt >= 10000) {
         // Save the current timestamp as last wind log
@@ -187,8 +197,8 @@ TextManager.prototype._moveFragment = function (fragment, deltaTime, timestamp) 
             : (Math.atan2(-wind.east, -wind.north) * 180 / Math.PI + 360) % 360;
         // Print the local wind, location, and resulting on-screen velocity for debugging
         console.info('BADKOOBEH current local wind', {
-            latitude: Number(location.lat.toFixed(2)),
-            longitude: Number(location.lng.toFixed(2)),
+            latitude: Number(location.lat.toFixed(4)),
+            longitude: Number(location.lng.toFixed(4)),
             speed: Number(speed.toFixed(2)),
             direction: direction === null ? null : Number(direction.toFixed(1)),
             eastMetersPerSecond: Number(wind.east.toFixed(2)),
@@ -201,7 +211,22 @@ TextManager.prototype._moveFragment = function (fragment, deltaTime, timestamp) 
     }
 };
 
-// Define the method that advances spawning, movement, age, opacity, and scale for a frame
+// Apply the fragment's current position and age-based appearance to its HTML element
+TextManager.prototype._renderFragment = function (fragment, visualTime) {
+    // Find the fragment's age using the supplied simulation time
+    const age = Math.max(0, visualTime - fragment.createdAt);
+    // Express its age as a fraction of its full lifespan
+    const lifeRatio = age / fragment.lifespan;
+    // Fade the fragment as it approaches the end of its lifespan
+    const opacity = Math.max(0, 1 - lifeRatio);
+    // Shrink the fragment by up to 12 percent as it ages
+    const scale = 1 - 0.12 * Math.min(1, lifeRatio);
+    // Apply pixel position, scale and opacity to the HTML element 
+    fragment.element.style.transform = 'translate(' + fragment.x + 'px, ' + fragment.y + 'px) scale(' + scale + ')';
+    fragment.element.style.opacity = opacity;
+};
+
+// Define single animation frame
 TextManager.prototype._update = function (now) {
     // Calculate seconds elapsed since the previous animation update
     const deltaTime = Math.max(0, (now - this._lastTime) / 1000);
@@ -222,16 +247,8 @@ TextManager.prototype._update = function (now) {
         }
         // Update the fragment's position using wind at its current position
         this._moveFragment(fragment, deltaTime, simulationTime);
-        // Convert the fragment's age into a fraction of its full lifespan
-        const lifeRatio = age / fragment.lifespan;
-        // Fade the fragment linearly from full opacity to transparent as it ages
-        const opacity = Math.max(0, 1 - lifeRatio);
-        // Shrink the fragment by up to 12 percent over its lifespan
-        const scale = 1 - 0.12 * Math.min(1, lifeRatio);
-        // Apply its current pixel position and age-based scale through a CSS transform
-        fragment.element.style.transform = 'translate(' + fragment.x + 'px, ' + fragment.y + 'px) scale(' + scale + ')';
-        // Apply the calculated age-based opacity 
-        fragment.element.style.opacity = opacity;
+        // Render the moved fragment with its current age-based appearance
+        this._renderFragment(fragment, now);
     }
     // Accumulate elapsed milliseconds so spawning remains tied to the configured interval
     this._accumulator += deltaTime * 1000;
@@ -328,8 +345,32 @@ TextManager.prototype.start = function () {
             this._resumeWhenWeatherReady();
         }
     };
+    // Define a function that handles map resize events
+    const handleMapResize = () => {
+        const now = performance.now();
+        // Use the paused timestamp if the simulation is currently paused, otherwise use the current time
+        const visualTime = this._pausedAt === null ? now : this._pausedAt;
+        // Reproject each fragment's geographical position into a pixel position inside the map container
+        for (let i = 0; i < this.fragments.length; i++) {
+            const fragment = this.fragments[i];
+            const point = this.map.latLngToContainerPoint([fragment.latitude, fragment.longitude]);
+            fragment.x = point.x;
+            fragment.y = point.y;
+            // Reapply the fragment's current pixel position and age-based appearance to its HTML element
+            this._renderFragment(fragment, visualTime);
+        }
+    };
     // Listen for browser visibility changes so animation timing can be reset appropriately
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    // When Leaflet triggers a map resize event, reapply positions and appearances 
+    this.map.on('resize', handleMapResize);
+    // Detect embedded-container resizes that may not trigger a browser window resize event
+    if (typeof ResizeObserver !== 'undefined') {
+        this._mapResizeObserver = new ResizeObserver(() => {
+            this.map.invalidateSize({ animate: false });
+        });
+        this._mapResizeObserver.observe(this.map.getContainer());
+    }
     // If the simulation is already waiting for a weather refresh, check whether it can now resume
     if (this._resumePending && !document.hidden) this._resumeWhenWeatherReady();
     // Create one animation-frame callback that keeps the simulation updating
