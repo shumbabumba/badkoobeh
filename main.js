@@ -63,14 +63,14 @@ Promise.all([fetchJSON('files/locations.json'), fetchJSON('files/text.json')]).t
         }
         // Retrieve current wind vector at the selected origin and timestamp
         const wind = weatherManager.getWindAt(origin.latitude, origin.longitude, Date.now());
-        // Determine the strongest wind component (returns number in m/s, or 0 if no wind data is available)
-        const strongestWindComponent = wind
-            ? Math.max(Math.abs(wind.east), Math.abs(wind.north))
+        // Calculate total wind speed (m/s), using zero when no wind data is available
+        const windSpeed = wind
+            ? Math.hypot(wind.east, wind.north)
             : 0;
         // Center the desired screen position of origin by default
         let originGoal = L.point(map.getSize().x / 2, map.getSize().y / 2);
-        // If there is a dominant wind component
-        if (strongestWindComponent > 0) {
+        // Reposition origin only when wind speed is at least 1 m/s
+        if (windSpeed >= 1) {
             // If north-south wind is stronger than east-west wind
             if (Math.abs(wind.north) / map.getSize().y >= Math.abs(wind.east) / map.getSize().x) {
                 originGoal = L.point(
