@@ -9,11 +9,15 @@ const map = L.map('map', {
     keyboard: false
 }).setView([40.394622345395554, 49.84926027776045], 13);
 
-// Add a dark basemap layer from Carto
-L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=cb1_288o_1_c5f4eb7fd5cf7cf6b3f16338', {
-    maxZoom: 20,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank">CARTO</a>'
+// Add OpenFreeMap's Dark vector style through MapLibre's Leaflet-compatible layer
+MaplibreGLLeaflet.maplibreGL({
+    style: 'https://tiles.openfreemap.org/styles/dark',
+    attributionControl: false
 }).addTo(map);
+// Credit OpenFreeMap, OpenMapTiles, and the OpenStreetMap contributors
+map.attributionControl.addAttribution(
+    '<a href="https://openfreemap.org/" target="_blank">OpenFreeMap</a> &copy; <a href="https://openmaptiles.org/" target="_blank">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>'
+);
 // Remove the default Leaflet attribution prefix
 map.attributionControl.setPrefix(false);
 
